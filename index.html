@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>远程舵机控制器 (ESP32-S3)</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      touch-action: manipulation;
+    }
+    .container { max-width: 520px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 14px;
+    }
+    .header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .title { font-size: 18px; font-weight: 700; margin: 0; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; }
+    .badge {
+      font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+      background: #334155; color: var(--muted); display: inline-flex; align-items: center; gap: 5px;
+    }
+    .badge.ok { background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .badge.err { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .badge.warn { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+
+    .stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px;
+      text-align: center;
+    }
+    .stat-box { background: rgba(15, 23, 42, 0.6); border-radius: 10px; padding: 8px 4px; }
+    .stat-val { font-size: 15px; font-weight: 700; color: var(--text); }
+    .stat-lbl { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    .btn {
+      border: none; border-radius: 12px; padding: 12px 14px; font-size: 15px; font-weight: 600;
+      color: var(--text); background: #334155; cursor: pointer; min-height: 46px;
+      transition: transform 0.08s, opacity 0.15s;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-hero {
+      width: 100%; min-height: 68px; font-size: 20px; font-weight: 700;
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.35);
+    }
+    .btn-danger { background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    .btn-success { background: rgba(34, 197, 94, 0.2); border: 1px solid rgba(34, 197, 94, 0.45); color: #86efac; }
+    .btn-warn { background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 8px; }
+
+    .slider-row { margin-bottom: 12px; }
+    .slider-head { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 6px; }
+    input[type="range"] { width: 100%; height: 28px; accent-color: var(--primary); }
+
+    details summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--muted); user-select: none; }
+    .form-grid { display: grid; gap: 8px; margin-top: 10px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+    .field input {
+      width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--card-border);
+      background: #0f172a; color: var(--text); font-size: 14px;
+    }
+
+    .log-box {
+      background: #0b1220; border-radius: 10px; padding: 10px; font-family: ui-monospace, monospace;
+      font-size: 12px; line-height: 1.5; max-height: 160px; overflow-y: auto; color: #cbd5e1;
+    }
+    .log-ok { color: #4ade80; }
+    .log-err { color: #f87171; }
+    .log-info { color: #60a5fa; }
+    #ackBanner {
+      margin-top: 8px; font-size: 13px; text-align: center; min-height: 20px; color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 状态栏 -->
+    <div class="card">
+      <div class="header">
+        <h1 class="title">远程舵机控制台</h1>
+        <div class="badges">
+          <span id="brokerBadge" class="badge warn"><span class="dot"></span><span>Broker 未连</span></span>
+          <span id="devBadge" class="badge err"><span class="dot"></span><span>设备离线</span></span>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat-box"><div class="stat-val" id="stCurDeg">--°</div><div class="stat-lbl">当前角度</div></div>
+        <div class="stat-box"><div class="stat-val" id="stActDeg">--°</div><div class="stat-lbl">触发角度</div></div>
+        <div class="stat-box"><div class="stat-val" id="stHold">--ms</div><div class="stat-lbl">保持时长</div></div>
+        <div class="stat-box"><div class="stat-val" id="stRssi">--</div><div class="stat-lbl">Wi-Fi RSSI</div></div>
+      </div>
+    </div>
+
+    <!-- 主控制区 -->
+    <div class="card">
+      <button id="btnClick" class="btn btn-hero" onclick="sendClick()">触发点击 (CLICK)</button>
+      <div id="ackBanner">等待连接中...</div>
+      <div class="grid-2">
+        <button class="btn btn-success" onclick="sendSimple('PING')">刷新状态</button>
+        <button class="btn btn-danger" onclick="sendSimple('STOP')">停止 / 归位</button>
+      </div>
+      <div class="grid-3">
+        <button class="btn btn-warn" onclick="sendSimple('SWEEP')">往复扫描</button>
+        <button class="btn" onclick="sendSimple('CW')">连续正转</button>
+        <button class="btn" onclick="sendSimple('CCW')">连续反转</button>
+      </div>
+    </div>
+
+    <!-- 角度与时长微调 -->
+    <div class="card">
+      <div class="slider-row">
+        <div class="slider-head">
+          <span>目标角度 (0° ~ 180°)</span>
+          <strong id="degVal">125°</strong>
+        </div>
+        <input id="degSlider" type="range" min="0" max="180" value="125"
+               oninput="document.getElementById('degVal').textContent = this.value + '°'" />
+        <div class="grid-2">
+          <button class="btn" onclick="sendSetAngle()">立即转到该角</button>
+          <button class="btn" onclick="sendSaveActiveAngle()">设为 CLICK 角度</button>
+        </div>
+      </div>
+
+      <div class="slider-row" style="margin-bottom:0;">
+        <div class="slider-head">
+          <span>点击保持时长 (50 ~ 5000 ms)</span>
+          <strong id="holdVal">220 ms</strong>
+        </div>
+        <input id="holdSlider" type="range" min="50" max="2000" step="10" value="220"
+               oninput="document.getElementById('holdVal').textContent = this.value + ' ms'" />
+        <button class="btn" style="width:100%;" onclick="sendSaveHold()">保存保持时长</button>
+      </div>
+    </div>
+
+    <!-- 连接设置（自动保存） -->
+    <div class="card">
+      <details id="cfgDetails">
+        <summary>连接参数设置（首次使用请核对设备 ID 与密钥）</summary>
+        <div class="form-grid">
+          <div class="field">
+            <label>MQTT WebSocket 地址 (wss://)</label>
+            <input id="cfgBroker" type="text" placeholder="wss://broker.emqx.io:8084/mqtt" />
+          </div>
+          <div class="field">
+            <label>Topic 前缀</label>
+            <input id="cfgPrefix" type="text" placeholder="campus/servo" />
+          </div>
+          <div class="field">
+            <label>设备 ID (需与 ESP32 一致)</label>
+            <input id="cfgDevId" type="text" placeholder="srv_s3_328c" />
+          </div>
+          <div class="field">
+            <label>安全密钥 Token (需与 ESP32 一致)</label>
+            <input id="cfgToken" type="password" placeholder="campus_8f4d2b" />
+          </div>
+          <div class="grid-2" style="margin-top:0;">
+            <div class="field">
+              <label>MQTT 用户名 (可选)</label>
+              <input id="cfgUser" type="text" placeholder="留空" />
+            </div>
+            <div class="field">
+              <label>MQTT 密码 (可选)</label>
+              <input id="cfgPass" type="password" placeholder="留空" />
+            </div>
+          </div>
+          <button class="btn btn-hero" style="min-height:46px;font-size:15px;" onclick="saveAndReconnect()">保存并连接</button>
+        </div>
+      </details>
+    </div>
+
+    <!-- 实时日志 -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:13px;font-weight:600;color:var(--muted);">通信日志</span>
+        <button class="btn" style="min-height:28px;padding:4px 10px;font-size:12px;" onclick="clearLog()">清空</button>
+      </div>
+      <div id="logBox" class="log-box"></div>
+    </div>
+  </div>
+
+  <script>
+    const CDN_LIST = [
+      "https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js",
+      "https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js",
+      "https://cdn.bootcdn.net/ajax/libs/mqtt/5.10.1/mqtt.min.js"
+    ];
+
+    const DEFAULTS = {
+      broker: "wss://broker.emqx.io:8084/mqtt",
+      prefix: "campus/servo",
+      devId: "srv_s3_328c",
+      token: "campus_8f4d2b",
+      user: "",
+      pass: ""
+    };
+
+    let client = null;
+    let seqCounter = Math.floor(Date.now() / 1000) % 100000;
+    const pendingAck = new Map();
+
+    function log(msg, cls = "") {
+      const box = document.getElementById("logBox");
+      const line = document.createElement("div");
+      if (cls) line.className = cls;
+      const t = new Date().toLocaleTimeString();
+      line.textContent = `[${t}] ${msg}`;
+      box.appendChild(line);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function clearLog() {
+      document.getElementById("logBox").innerHTML = "";
+    }
+
+    function loadCfg() {
+      const qs = new URLSearchParams(location.search);
+      const saved = JSON.parse(localStorage.getItem("servo_remote_cfg") || "{}");
+      const cfg = {
+        broker: qs.get("broker") || saved.broker || DEFAULTS.broker,
+        prefix: qs.get("prefix") || saved.prefix || DEFAULTS.prefix,
+        devId:  qs.get("id")     || saved.devId  || DEFAULTS.devId,
+        token:  qs.get("token")  || saved.token  || DEFAULTS.token,
+        user:   qs.get("user")   || saved.user   || DEFAULTS.user,
+        pass:   qs.get("pass")   || saved.pass   || DEFAULTS.pass,
+      };
+      document.getElementById("cfgBroker").value = cfg.broker;
+      document.getElementById("cfgPrefix").value = cfg.prefix;
+      document.getElementById("cfgDevId").value  = cfg.devId;
+      document.getElementById("cfgToken").value  = cfg.token;
+      document.getElementById("cfgUser").value   = cfg.user;
+      document.getElementById("cfgPass").value   = cfg.pass;
+      return cfg;
+    }
+
+    function getFormCfg() {
+      return {
+        broker: document.getElementById("cfgBroker").value.trim(),
+        prefix: document.getElementById("cfgPrefix").value.trim().replace(/\/+$/, ""),
+        devId:  document.getElementById("cfgDevId").value.trim(),
+        token:  document.getElementById("cfgToken").value.trim(),
+        user:   document.getElementById("cfgUser").value.trim(),
+        pass:   document.getElementById("cfgPass").value
+      };
+    }
+
+    function saveAndReconnect() {
+      const cfg = getFormCfg();
+      localStorage.setItem("servo_remote_cfg", JSON.stringify(cfg));
+      document.getElementById("cfgDetails").open = false;
+      connectMqtt(cfg);
+    }
+
+    function setBadge(id, text, state) {
+      const el = document.getElementById(id);
+      el.className = `badge ${state}`;
+      el.querySelector("span:last-child").textContent = text;
+    }
+
+    function updateTelemetry(d) {
+      if (typeof d.deg === "number") document.getElementById("stCurDeg").textContent = d.deg + "°";
+      if (typeof d.active_deg === "number") document.getElementById("stActDeg").textContent = d.active_deg + "°";
+      if (typeof d.hold_ms === "number") document.getElementById("stHold").textContent = d.hold_ms + "ms";
+      if (typeof d.rssi === "number" && d.rssi !== 0) document.getElementById("stRssi").textContent = d.rssi + "dBm";
+    }
+
+    function connectMqtt(cfg) {
+      if (!window.mqtt) {
+        log("MQTT.js 尚未加载完成", "log-err");
+        return;
+      }
+      if (client) {
+        try { client.end(true); } catch (e) {}
+        client = null;
+      }
+
+      const topicCmd = `${cfg.prefix}/${cfg.devId}/cmd`;
+      const topicAck = `${cfg.prefix}/${cfg.devId}/ack`;
+      const topicStatus = `${cfg.prefix}/${cfg.devId}/status`;
+
+      setBadge("brokerBadge", "Broker 连接中...", "warn");
+      setBadge("devBadge", "等待设备状态", "warn");
+      log(`正在连接 ${cfg.broker} ...`, "log-info");
+
+      const opts = {
+        clientId: "web_" + Math.random().toString(16).slice(2, 10),
+        keepalive: 30,
+        reconnectPeriod: 3000,
+        clean: true
+      };
+      if (cfg.user) opts.username = cfg.user;
+      if (cfg.pass) opts.password = cfg.pass;
+
+      client = window.mqtt.connect(cfg.broker, opts);
+
+      client.on("connect", () => {
+        setBadge("brokerBadge", "Broker 已连", "ok");
+        document.getElementById("ackBanner").textContent = "已连接服务器，可随时发送指令";
+        log(`已连上 Broker，订阅 ${topicAck}`, "log-ok");
+        client.subscribe([topicAck, topicStatus], { qos: 1 });
+      });
+
+      client.on("reconnect", () => setBadge("brokerBadge", "重连中...", "warn"));
+      client.on("offline", () => setBadge("brokerBadge", "Broker 离线", "err"));
+      client.on("error", (err) => log(`连接错误: ${err.message}`, "log-err"));
+
+      client.on("message", (topic, payload) => {
+        let data;
+        try {
+          data = JSON.parse(payload.toString());
+        } catch (e) {
+          return;
+        }
+        if (topic === topicStatus) {
+          if (data.online) {
+            setBadge("devBadge", "设备在线", "ok");
+            updateTelemetry(data);
+            log(`设备上线 (IP=${data.ip || "?"}, RSSI=${data.rssi || "?"}dBm)`, "log-ok");
+          } else {
+            setBadge("devBadge", "设备离线", "err");
+            log("设备已离线 (LWT)", "log-err");
+          }
+        } else if (topic === topicAck) {
+          updateTelemetry(data);
+          const sentAt = pendingAck.get(data.seq);
+          const rtt = sentAt ? `${Date.now() - sentAt}ms` : "";
+          if (sentAt) pendingAck.delete(data.seq);
+
+          if (data.ok) {
+            const msg = `✓ ${data.cmd} 执行成功${rtt ? ` (${rtt})` : ""} -> 当前 ${data.deg}°`;
+            document.getElementById("ackBanner").textContent = msg;
+            document.getElementById("ackBanner").style.color = "#4ade80";
+            log(msg, "log-ok");
+          } else {
+            const msg = `✗ 指令失败: ${data.err || "unknown"}`;
+            document.getElementById("ackBanner").textContent = msg;
+            document.getElementById("ackBanner").style.color = "#f87171";
+            log(msg, "log-err");
+          }
+        }
+      });
+    }
+
+    function publishCmd(obj) {
+      if (!client || !client.connected) {
+        log("尚未连上 Broker，无法发送", "log-err");
+        return;
+      }
+      const cfg = getFormCfg();
+      const seq = ++seqCounter;
+      const payload = Object.assign({ seq, token: cfg.token }, obj);
+      const topicCmd = `${cfg.prefix}/${cfg.devId}/cmd`;
+
+      pendingAck.set(seq, Date.now());
+      document.getElementById("ackBanner").textContent = `发送 ${obj.cmd} (#${seq}) 等待回执...`;
+      document.getElementById("ackBanner").style.color = "#fbbf24";
+
+      client.publish(topicCmd, JSON.stringify(payload), { qos: 1 }, (err) => {
+        if (err) log(`发布失败: ${err.message}`, "log-err");
+        else log(`已发送 #${seq}: ${obj.cmd}`, "log-info");
+      });
+    }
+
+    function sendClick() {
+      const deg = parseInt(document.getElementById("degSlider").value, 10);
+      const hold = parseInt(document.getElementById("holdSlider").value, 10);
+      publishCmd({ cmd: "CLICK", deg, hold });
+    }
+    function sendSimple(cmd) { publishCmd({ cmd }); }
+    function sendSetAngle() {
+      const deg = parseInt(document.getElementById("degSlider").value, 10);
+      publishCmd({ cmd: "SET", deg });
+    }
+    function sendSaveActiveAngle() {
+      const deg = parseInt(document.getElementById("degSlider").value, 10);
+      publishCmd({ cmd: "ANGLE", deg });
+    }
+    function sendSaveHold() {
+      const hold = parseInt(document.getElementById("holdSlider").value, 10);
+      publishCmd({ cmd: "HOLD", hold });
+    }
+
+    function loadMqttScript(idx = 0) {
+      if (idx >= CDN_LIST.length) {
+        log("所有 MQTT.js CDN 加载失败，请检查手机网络", "log-err");
+        return;
+      }
+      const s = document.createElement("script");
+      s.src = CDN_LIST[idx];
+      s.onload = () => {
+        const cfg = loadCfg();
+        connectMqtt(cfg);
+      };
+      s.onerror = () => loadMqttScript(idx + 1);
+      document.head.appendChild(s);
+    }
+
+    loadMqttScript(0);
+  </script>
+</body>
+</html>
