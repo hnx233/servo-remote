@@ -157,7 +157,7 @@
         <div class="form-grid">
           <div class="field">
             <label>MQTT WebSocket 地址 (wss://)</label>
-            <input id="cfgBroker" type="text" placeholder="wss://broker-cn.emqx.io:8084/mqtt" />
+            <input id="cfgBroker" type="text" placeholder="wss://broker.emqx.io:8084/mqtt" />
           </div>
           <div class="field">
             <label>Topic 前缀</label>
@@ -200,8 +200,10 @@
      * 内置零外部 CDN 依赖的 MQTT 3.1.1 over WebSocket 轻量客户端
      * ========================================================================= */
     class TinyMqttClient {
-      constructor(url, opts = {}) {
-        this.url = url;
+      constructor(urls, opts = {}) {
+        this.urls = Array.isArray(urls) ? urls.filter(Boolean) : [urls];
+        this.urlIdx = 0;
+        this.url = this.urls[0];
         this.clientId = opts.clientId || ("web_" + Math.random().toString(16).slice(2, 10));
         this.username = opts.username || "";
         this.password = opts.password || "";
@@ -213,10 +215,11 @@
         this.rxBuf = new Uint8Array(0);
         this.pingTimer = null;
         this.reconnTimer = null;
+        this.connectTimer = null;
         this.handlers = {};
         this.enc = new TextEncoder();
         this.dec = new TextDecoder();
-        this._open();
+        queueMicrotask(() => this._open());
       }
       on(ev, fn) { this.handlers[ev] = fn; }
       _emit(ev, ...args) { if (this.handlers[ev]) this.handlers[ev](...args); }
@@ -254,18 +257,36 @@
         this.packetId = (this.packetId % 65535) + 1;
         return this.packetId;
       }
+      _clearTimers() {
+        if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+        if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
+      }
       _open() {
         if (this.closedByUser) return;
+        this._clearTimers();
         this.rxBuf = new Uint8Array(0);
+        this.url = this.urls[this.urlIdx % this.urls.length];
+        this._emit("trying", this.url);
+        let opened = false;
         try {
           this.ws = new WebSocket(this.url, "mqtt");
           this.ws.binaryType = "arraybuffer";
         } catch (e) {
           this._emit("error", e);
-          this._scheduleReconnect();
+          this._scheduleReconnect(true);
           return;
         }
-        this.ws.onopen = () => {
+        const curWs = this.ws;
+        this.connectTimer = setTimeout(() => {
+          if (!this.connected && this.ws === curWs) {
+            this._emit("error", new Error(`连接超时: ${this.url}`));
+            try { curWs.close(); } catch (e) {}
+            this._scheduleReconnect(true);
+          }
+        }, 6500);
+        curWs.onopen = () => {
+          if (this.ws !== curWs) return;
+          opened = true;
           let flags = 0x02; // Clean Session
           const payload = [this._strBytes(this.clientId)];
           if (this.username) { flags |= 0x80; payload.push(this._strBytes(this.username)); }
@@ -277,31 +298,37 @@
             (this.keepalive >> 8) & 0xff,
             this.keepalive & 0xff
           ]);
-          this.ws.send(this._packet(0x10, [vh, ...payload]));
+          curWs.send(this._packet(0x10, [vh, ...payload]));
         };
-        this.ws.onmessage = (e) => {
+        curWs.onmessage = (e) => {
+          if (this.ws !== curWs) return;
           const chunk = new Uint8Array(e.data);
           this.rxBuf = this._concat([this.rxBuf, chunk]);
           this._parseBuffer();
         };
-        this.ws.onerror = () => {
-          this._emit("error", new Error("WebSocket 连接失败"));
+        curWs.onerror = () => {
+          if (this.ws !== curWs) return;
+          this._emit("error", new Error(`WebSocket 失败: ${this.url}`));
         };
-        this.ws.onclose = () => {
+        curWs.onclose = () => {
+          if (this.ws !== curWs) return;
           const wasConn = this.connected;
           this.connected = false;
-          if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+          this._clearTimers();
           if (wasConn) this._emit("offline");
-          this._scheduleReconnect();
+          this._scheduleReconnect(!opened || !wasConn);
         };
       }
-      _scheduleReconnect() {
+      _scheduleReconnect(rotate = false) {
         if (this.closedByUser || this.reconnTimer) return;
-        this._emit("reconnect");
+        if (rotate && this.urls.length > 1) {
+          this.urlIdx = (this.urlIdx + 1) % this.urls.length;
+        }
+        this._emit("reconnect", this.urls[this.urlIdx % this.urls.length]);
         this.reconnTimer = setTimeout(() => {
           this.reconnTimer = null;
           this._open();
-        }, 3000);
+        }, 1200);
       }
       _parseBuffer() {
         while (this.rxBuf.length >= 2) {
@@ -325,13 +352,13 @@
         if (type === 2) { // CONNACK
           if (body.length >= 2 && body[1] === 0) {
             this.connected = true;
-            if (this.pingTimer) clearInterval(this.pingTimer);
+            this._clearTimers();
             this.pingTimer = setInterval(() => {
               if (this.connected && this.ws && this.ws.readyState === 1) {
                 this.ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
               }
             }, Math.max(10, this.keepalive - 8) * 1000);
-            this._emit("connect");
+            this._emit("connect", this.url);
           } else {
             this._emit("error", new Error("CONNACK 拒绝 code=" + (body[1] ?? "?")));
             this.ws.close();
@@ -377,14 +404,18 @@
       end() {
         this.closedByUser = true;
         this.connected = false;
-        if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+        this._clearTimers();
         if (this.reconnTimer) { clearTimeout(this.reconnTimer); this.reconnTimer = null; }
         if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; }
       }
     }
 
     const DEFAULTS = {
-      broker: "wss://broker-cn.emqx.io:8084/mqtt",
+      broker: "wss://broker.emqx.io:8084/mqtt",
+      fallbackBrokers: [
+        "wss://broker.emqx.io:8084/mqtt",
+        "wss://broker-cn.emqx.io:8084/mqtt"
+      ],
       prefix: "campus/servo",
       devId: "srv_s3_328c",
       token: "campus_8f4d2b",
@@ -413,8 +444,8 @@
     function loadCfg() {
       const qs = new URLSearchParams(location.search);
       const saved = JSON.parse(localStorage.getItem("servo_remote_cfg") || "{}");
-      // 自动把旧的海外节点迁移到国内节点
-      if (saved.broker === "wss://broker.emqx.io:8084/mqtt") {
+      // 自动把已知旧默认切换到当前最稳节点（仍保留另一节点作为故障转移）
+      if (saved.broker === "wss://broker-cn.emqx.io:8084/mqtt") {
         saved.broker = DEFAULTS.broker;
         localStorage.setItem("servo_remote_cfg", JSON.stringify(saved));
       }
@@ -475,26 +506,38 @@
       const topicAck = `${cfg.prefix}/${cfg.devId}/ack`;
       const topicStatus = `${cfg.prefix}/${cfg.devId}/status`;
 
+      const isEmqxDefault = cfg.broker.includes("broker.emqx.io") || cfg.broker.includes("broker-cn.emqx.io");
+      const urlList = isEmqxDefault
+        ? Array.from(new Set([cfg.broker, ...DEFAULTS.fallbackBrokers]))
+        : [cfg.broker];
+
       setBadge("brokerBadge", "Broker 连接中...", "warn");
       setBadge("devBadge", "等待设备状态", "warn");
-      log(`正在连接 ${cfg.broker} ...`, "log-info");
 
-      client = new TinyMqttClient(cfg.broker, {
+      client = new TinyMqttClient(urlList, {
         username: cfg.user,
         password: cfg.pass,
         keepalive: 30
       });
 
-      client.on("connect", () => {
-        setBadge("brokerBadge", "Broker 已连", "ok");
+      client.on("trying", (u) => {
+        log(`正在连接 ${u} ...`, "log-info");
+      });
+
+      client.on("connect", (u) => {
+        const host = u.replace(/^wss?:\/\//, "").split(":")[0];
+        setBadge("brokerBadge", `已连 ${host.replace(".emqx.io", "")}`, "ok");
         document.getElementById("ackBanner").textContent = "已连接服务器，正在同步设备状态...";
         document.getElementById("ackBanner").style.color = "#94a3b8";
-        log(`已连上 Broker，订阅 ${topicAck}`, "log-ok");
+        log(`已连上 ${u}，订阅 ${topicAck}`, "log-ok");
         client.subscribe([topicAck, topicStatus], 1);
         setTimeout(() => sendSimple("PING"), 300);
       });
 
-      client.on("reconnect", () => setBadge("brokerBadge", "重连中...", "warn"));
+      client.on("reconnect", (nextUrl) => {
+        setBadge("brokerBadge", "切换重连中...", "warn");
+        if (nextUrl) log(`准备重连/切换至 ${nextUrl}`, "log-info");
+      });
       client.on("offline", () => setBadge("brokerBadge", "Broker 离线", "err"));
       client.on("error", (err) => log(`连接错误: ${err.message}`, "log-err"));
 
